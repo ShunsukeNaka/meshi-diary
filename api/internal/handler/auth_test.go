@@ -81,7 +81,7 @@ var (
 
 func newTestRouter(t *testing.T, users *fakeAuthUsers) (http.Handler, *auth.Sessions) {
 	t.Helper()
-	sessions, err := auth.NewSessions([]byte(strings.Repeat("s", auth.MinSecretLength)))
+	sessions, err := auth.NewSessions([]byte(strings.Repeat("s", auth.MinSecretLength)), "/")
 	if err != nil {
 		t.Fatal(err)
 	}

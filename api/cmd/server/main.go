@@ -19,11 +19,28 @@ import (
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{ReplaceAttr: cloudLoggingAttr})))
 	if err := run(); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// cloudLoggingAttr は、Cloud Logging がログの重要度と本文として読めるよう、level を severity に、msg を message にする。
+func cloudLoggingAttr(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) > 0 {
+		return a
+	}
+	switch a.Key {
+	case slog.LevelKey:
+		a.Key = "severity"
+		if level, ok := a.Value.Any().(slog.Level); ok && level == slog.LevelWarn {
+			a.Value = slog.StringValue("WARNING") // Cloud Logging の名前に合わせる（slog は WARN）
+		}
+	case slog.MessageKey:
+		a.Key = "message"
+	}
+	return a
 }
 
 func run() error {
@@ -50,7 +67,7 @@ func run() error {
 		return err
 	}
 
-	sessions, err := auth.NewSessions(cfg.Auth.SessionSecret)
+	sessions, err := auth.NewSessions(cfg.Auth.SessionSecret, cfg.Auth.SessionCookiePath)
 	if err != nil {
 		return err
 	}

@@ -299,7 +299,7 @@ type diaryTestEnv struct {
 
 func newDiaryTestEnv(t *testing.T) *diaryTestEnv {
 	t.Helper()
-	sessions, err := auth.NewSessions([]byte(strings.Repeat("s", auth.MinSecretLength)))
+	sessions, err := auth.NewSessions([]byte(strings.Repeat("s", auth.MinSecretLength)), "/")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,8 @@ import (
 )
 
 type Config struct {
-	// ListenAddr は API が待ち受けるアドレス。Apache から転送されたリクエストだけを受けるため、既定は 127.0.0.1。
+	// ListenAddr は API が待ち受けるアドレス。LISTEN_ADDR、なければ PORT（Cloud Run が渡す）の全アドレス、
+	// どちらもなければ手元で動かすための 127.0.0.1:8080。
 	ListenAddr  string
 	DatabaseURL string
 	R2          R2Config
@@ -22,6 +23,8 @@ type AuthConfig struct {
 	SessionSecret []byte
 	// AllowedEmails は /signup できるメールアドレス。小文字にそろえてある。
 	AllowedEmails []string
+	// SessionCookiePath はセッション Cookie の Path。本番は Vercel が中継するパス（/meshi-diary-api/）にそろえる。
+	SessionCookiePath string
 }
 
 // minSessionSecretLength は SESSION_SECRET の最小の長さ（バイト）。auth.MinSecretLength と同じ値。
@@ -37,7 +40,7 @@ type R2Config struct {
 // Load は環境変数を読み込む。必須の値がないときは、足りない名前をすべて並べたエラーを返す。
 func Load() (Config, error) {
 	cfg := Config{
-		ListenAddr:  getenv("LISTEN_ADDR", "127.0.0.1:8080"),
+		ListenAddr:  listenAddr(),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		R2: R2Config{
 			AccountID:       os.Getenv("R2_ACCOUNT_ID"),
@@ -46,9 +49,10 @@ func Load() (Config, error) {
 			Bucket:          os.Getenv("R2_BUCKET"),
 		},
 		Auth: AuthConfig{
-			GoogleClientID: os.Getenv("GOOGLE_CLIENT_ID"),
-			SessionSecret:  []byte(os.Getenv("SESSION_SECRET")),
-			AllowedEmails:  splitEmails(os.Getenv("ALLOWED_EMAILS")),
+			GoogleClientID:    os.Getenv("GOOGLE_CLIENT_ID"),
+			SessionSecret:     []byte(os.Getenv("SESSION_SECRET")),
+			AllowedEmails:     splitEmails(os.Getenv("ALLOWED_EMAILS")),
+			SessionCookiePath: getenv("SESSION_COOKIE_PATH", "/"),
 		},
 	}
 
@@ -67,6 +71,9 @@ func Load() (Config, error) {
 	}
 	if len(cfg.Auth.SessionSecret) < minSessionSecretLength {
 		return Config{}, fmt.Errorf("SESSION_SECRET must be at least %d bytes", minSessionSecretLength)
+	}
+	if !strings.HasPrefix(cfg.Auth.SessionCookiePath, "/") {
+		return Config{}, fmt.Errorf("SESSION_COOKIE_PATH must start with /")
 	}
 	return cfg, nil
 }
@@ -119,6 +126,17 @@ func splitEmails(s string) []string {
 		}
 	}
 	return emails
+}
+
+// listenAddr は待ち受けるアドレスを決める。Cloud Run は待ち受けるポートを PORT で渡す。
+func listenAddr() string {
+	if v := os.Getenv("LISTEN_ADDR"); v != "" {
+		return v
+	}
+	if port := os.Getenv("PORT"); port != "" {
+		return ":" + port
+	}
+	return "127.0.0.1:8080"
 }
 
 func getenv(key, fallback string) string {
