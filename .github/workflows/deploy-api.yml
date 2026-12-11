@@ -1,5 +1,5 @@
-# master に API の変更が入ったら、テスト・ビルドしてサーバーにデプロイする。
-# サーバーの初期設定と Secrets の登録は api/README.md の「デプロイ」を参照。
+# master に API の変更が入ったら、テストしてイメージを作り、Cloud Run にデプロイする。
+# Google Cloud の初期設定と Secrets の登録は api/README.md の「デプロイ」を参照。
 name: Deploy API
 
 on:
@@ -17,11 +17,19 @@ concurrency:
 
 permissions:
   contents: read
+  # Workload Identity 連携で、鍵を置かずに Google Cloud の一時的な認証情報を受け取る
+  id-token: write
+
+env:
+  REGION: asia-southeast1
+  SERVICE: meshi-diary-api
+  # プロジェクト ID は Secrets に置き、ログに出る値（イメージの名前など）を伏せる
+  CLOUDSDK_CORE_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: api
@@ -38,42 +46,42 @@ jobs:
           go vet ./...
           go test ./...
 
-      # cgo を使っていないので静的バイナリにする。サーバーに Go は要らない
-      - name: Build
-        env:
-          CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
-        run: go build -trimpath -ldflags="-s -w" -o bin/server ./cmd/server
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
-      - name: Set up SSH
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build and push image
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          # ホスト鍵を確かめ、なりすましたサーバーには送らない
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          cat > ~/.ssh/config <<EOF
-          Host deploy-target
-            HostName $SSH_HOST
-            Port ${SSH_PORT:-22}
-            User shunsuke
-            IdentityFile ~/.ssh/id_deploy
-            IdentitiesOnly yes
-            StrictHostKeyChecking yes
-          EOF
+          image="$REGION-docker.pkg.dev/$CLOUDSDK_CORE_PROJECT/meshi-diary/api:$GITHUB_SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$image" .
+          docker push "$image"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
 
-      - name: Upload binary
-        run: scp bin/server deploy-target:services/meshi-diary/server.new
+      # 秘密の値は Secret Manager から環境変数として渡す。Secret の名前と中身は api/README.md を参照。
+      # 公開リポジトリで Actions のログは誰でも見られるので、Service URL が出る gcloud の出力は失敗したときだけ、URL を伏せて出す
+      - name: Deploy
+        run: |
+          if ! gcloud run deploy "$SERVICE" \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --service-account "meshi-diary-api@$CLOUDSDK_CORE_PROJECT.iam.gserviceaccount.com" \
+            --set-secrets "DATABASE_URL=meshi-diary-database-url:latest,R2_ACCOUNT_ID=meshi-diary-r2-account-id:latest,R2_ACCESS_KEY_ID=meshi-diary-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=meshi-diary-r2-secret-access-key:latest,R2_BUCKET=meshi-diary-r2-bucket:latest,GOOGLE_CLIENT_ID=meshi-diary-google-client-id:latest,SESSION_SECRET=meshi-diary-session-secret:latest,ALLOWED_EMAILS=meshi-diary-allowed-emails:latest" \
+            --set-env-vars "SESSION_COOKIE_PATH=/meshi-diary-api/" \
+            --memory 512Mi \
+            --cpu 1 \
+            --min-instances 0 \
+            --max-instances 2 \
+            --quiet > deploy.log 2>&1; then
+            sed -E 's#https://[^ ]+\.run\.app#<Cloud Run のドメイン>#g' deploy.log >&2
+            exit 1
+          fi
 
-      - name: Restart and check health
-        run: ssh deploy-target 'bash -s' < deploy/remote-deploy.sh
-
-      - name: Clean up SSH key
-        if: always()
-        run: rm -f ~/.ssh/id_deploy
+      - name: Check health
+        run: |
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')
+          echo "::add-mask::$url"
+          curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "$url/health"

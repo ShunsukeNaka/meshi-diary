@@ -39,7 +39,7 @@ func (f fakeUsers) Create(context.Context, *postgres.User) error {
 
 func newTestDeps(t *testing.T, users fakeUsers) Deps {
 	t.Helper()
-	sessions, err := auth.NewSessions([]byte("0123456789abcdef0123456789abcdef"))
+	sessions, err := auth.NewSessions([]byte("0123456789abcdef0123456789abcdef"), "/")
 	if err != nil {
 		t.Fatal(err)
 	}

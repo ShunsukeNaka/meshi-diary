@@ -14,7 +14,7 @@ var testSecret = []byte(strings.Repeat("s", MinSecretLength))
 
 func newTestSessions(t *testing.T, now time.Time) *Sessions {
 	t.Helper()
-	s, err := NewSessions(testSecret)
+	s, err := NewSessions(testSecret, "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func issue(t *testing.T, s *Sessions, userID uuid.UUID) *http.Cookie {
 }
 
 func TestNewSessionsRejectsShortSecret(t *testing.T) {
-	if _, err := NewSessions([]byte(strings.Repeat("s", MinSecretLength-1))); err == nil {
+	if _, err := NewSessions([]byte(strings.Repeat("s", MinSecretLength-1)), "/"); err == nil {
 		t.Fatal("want error for short secret")
 	}
 }
@@ -49,6 +49,27 @@ func TestIssueSetsCookieAttributes(t *testing.T) {
 	for _, want := range []string{"session=", "Path=/", "Max-Age=2592000", "HttpOnly", "Secure", "SameSite=Lax"} {
 		if !strings.Contains(header, want) {
 			t.Errorf("Set-Cookie = %q, want it to contain %q", header, want)
+		}
+	}
+}
+
+// 本番では Vercel が中継するパスの下だけに Cookie が送られるよう、Path を変える（発行と削除の両方）。
+func TestCookiePath(t *testing.T) {
+	s, err := NewSessions(testSecret, "/meshi-diary-api/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.Issue(rec, uuid.New())
+	s.Clear(rec)
+
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 2 {
+		t.Fatalf("cookies = %d, want 2", len(cookies))
+	}
+	for _, c := range cookies {
+		if c.Path != "/meshi-diary-api/" {
+			t.Errorf("Path = %q, want /meshi-diary-api/", c.Path)
 		}
 	}
 }
@@ -86,7 +107,7 @@ func TestVerify(t *testing.T) {
 	})
 
 	parts := strings.Split(value, ".")
-	other, err := NewSessions([]byte(strings.Repeat("x", MinSecretLength)))
+	other, err := NewSessions([]byte(strings.Repeat("x", MinSecretLength)), "/")
 	if err != nil {
 		t.Fatal(err)
 	}

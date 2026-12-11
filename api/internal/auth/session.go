@@ -36,16 +36,18 @@ var (
 // 値は「user_id.有効期限（Unix 秒）.署名」で、署名は前の 2 つを HMAC-SHA256 で署名したもの。DB には保存しない。
 type Sessions struct {
 	secret []byte
+	path   string
 	ttl    time.Duration
 	now    func() time.Time
 }
 
-// NewSessions は secret で署名する Sessions を作る。secret は MinSecretLength バイト以上にする。
-func NewSessions(secret []byte) (*Sessions, error) {
+// NewSessions は secret で署名し、Path が cookiePath の Cookie を発行する Sessions を作る。
+// secret は MinSecretLength バイト以上にする。
+func NewSessions(secret []byte, cookiePath string) (*Sessions, error) {
 	if len(secret) < MinSecretLength {
 		return nil, fmt.Errorf("session secret must be at least %d bytes", MinSecretLength)
 	}
-	return &Sessions{secret: secret, ttl: SessionTTL, now: time.Now}, nil
+	return &Sessions{secret: secret, path: cookiePath, ttl: SessionTTL, now: time.Now}, nil
 }
 
 // Issue は userID のセッション Cookie を w に付ける。
@@ -103,7 +105,7 @@ func (s *Sessions) newCookie(value string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    value,
-		Path:     "/",
+		Path:     s.path,
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   true,

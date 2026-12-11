@@ -9,7 +9,7 @@ designDoc「7.4 API 設計」の詳細。DB のテーブル定義は [table.md](
 | 環境 | URL |
 | --- | --- |
 | ローカル | `http://localhost:8080` |
-| 本番 | `https://<サーバーのドメイン>/meshi-diary-api` |
+| 本番 | `https://<Cloud Run のドメイン>` |
 
 - フロントエンドからは、上の URL を直接呼ばない。フロントエンド（Vercel）の `/meshi-diary-api/*` に送り、Vercel が上の URL に中継する（`web/next.config.ts` の `rewrites`）
   - 例: フロントエンドの `/meshi-diary-api/login` → API の `/login`
@@ -29,12 +29,12 @@ designDoc「7.4 API 設計」の詳細。DB のテーブル定義は [table.md](
 | --- | --- |
 | 名前 | `session` |
 | 値 | `user_id` と有効期限を HMAC-SHA256 で署名した文字列。DB にはセッションを保存しない |
-| 属性 | `HttpOnly; Secure; SameSite=Lax; Path=/`（本番では Apache が `Path=/meshi-diary-api/` に書き換える） |
+| 属性 | `HttpOnly; Secure; SameSite=Lax; Path=/`（本番は環境変数 `SESSION_COOKIE_PATH` で `Path=/meshi-diary-api/` にする） |
 | 有効期限 | 30 日（`Max-Age=2592000`） |
 
 - **前提**: フロントエンドから API へのリクエストは、Vercel の `/meshi-diary-api/*` を通して中継する（「ベース URL」を参照）
   - ブラウザからは同じオリジンへのリクエストになるので、Cookie はフロントエンドのドメインの Cookie として保存され、`SameSite=Lax` のまま送られる。フロントエンドと API のサイトが違うまま直接呼ぶと、Cookie がサードパーティ Cookie 扱いになり、Safari などでは送られない
-  - 本番で Apache が書き換える Path（`/meshi-diary-api/`）と、中継のパス（`/meshi-diary-api`）がそろっているので、Cookie は API へのリクエストにだけ付く
+  - 本番の Cookie の Path（`/meshi-diary-api/`）と、中継のパス（`/meshi-diary-api`）がそろっているので、Cookie は API へのリクエストにだけ付く
 - 同じオリジンになるので CORS は設定しない
 
 #### 登録できるユーザー
@@ -827,6 +827,7 @@ alts=替え玉は硬めで。
   - カレンダーと一覧の `thumbnail_url` はこのサムネイルを指す
 - JPEG の EXIF の向きは、画素を回転させて反映する。EXIF・XMP（撮影場所なども含む）は保存しない
 - 追加した写真は、今ある写真のうしろに、送った順に並べる
+- リクエスト全体は 32 MiB まで（Cloud Run の上限）。超えると Cloud Run が `413` を返し、本文は上のエラーの形にならない。フロントエンドは長辺 2048 px の WebP にしてから送るので、10 枚でも上限には届かない
 - 処理の順番
   1. 枚数・大きさ・形式を確かめる
   2. すべての写真を WebP にし（そのまま保存できる WebP は変換しない）、サムネイルを作って、どちらも R2 に保存する
@@ -1019,7 +1020,7 @@ API のプロセスが動いていてリクエストに応答できるかを確�
 
 #### エラー
 
-なし（プロセスが止まっているときは応答がなく、Apache が `502` / `503` を返す）
+なし（起動できないときは Cloud Run が `5xx` を返す）
 
 #### 備考
 
