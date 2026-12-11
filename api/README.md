@@ -52,7 +52,8 @@ curl -i http://127.0.0.1:8080/health
 
 | 名前 | 必須 | 説明 |
 | --- | --- | --- |
-| `LISTEN_ADDR` | | 待ち受けるアドレス。既定は `127.0.0.1:8080`（Apache から転送されたリクエストだけを受ける） |
+| `LISTEN_ADDR` | | 待ち受けるアドレス。手元で動かすときに使う。ないときは `PORT` を使い、それもなければ `127.0.0.1:8080` |
+| `PORT` | | 待ち受けるポート（全アドレスで待ち受ける）。Cloud Run が渡すので、自分では設定しない |
 | `DATABASE_URL` | ○ | Neon の接続文字列（`?sslmode=require` を付ける） |
 | `R2_ACCOUNT_ID` | ○ | Cloudflare のアカウント ID |
 | `R2_ACCESS_KEY_ID` | ○ | R2 の API トークンのアクセスキー ID |
@@ -61,25 +62,30 @@ curl -i http://127.0.0.1:8080/health
 | `GOOGLE_CLIENT_ID` | ○ | Google の OAuth クライアント ID。ID トークンの `aud` の検証に使う |
 | `SESSION_SECRET` | ○ | セッション Cookie の署名に使う秘密鍵。32 バイト以上（`openssl rand -base64 32` で作る）。足りないと起動しない |
 | `ALLOWED_EMAILS` | ○ | `/signup` できるメールアドレス（カンマ区切り） |
+| `SESSION_COOKIE_PATH` | | セッション Cookie の Path。既定は `/`。本番は Vercel が中継するパスにそろえて `/meshi-diary-api/` にする（デプロイのワークフローで渡す） |
 
 ## デプロイ
+
+API は Cloud Run（`asia-southeast1`。Neon の ap-southeast-1 と同じ地域）で動かす。
 
 master に `api/` の変更が入ると、GitHub Actions（[.github/workflows/deploy-api.yml](../.github/workflows/deploy-api.yml)）が次を行う。
 
 1. `go vet` と `go test` を実行する（失敗したらデプロイしない）
-2. 静的バイナリをビルドする（`CGO_ENABLED=0`。サーバーに Go は要らない）
-3. SSH でサーバーの `~/services/meshi-diary/server.new` に送る
-4. [deploy/remote-deploy.sh](deploy/remote-deploy.sh) をサーバーで実行し、`server` に置き換えて再起動する。`/health` が 15 秒以内に通らなければ、元のバイナリに戻して失敗にする
+2. [Dockerfile](Dockerfile) でイメージを作り、Artifact Registry に送る
+3. Cloud Run にデプロイする。秘密の値は Secret Manager から環境変数として渡す。新しいリビジョンが起動しなければ、前のリビジョンのまま失敗にする
+4. `/health` が通ることを確かめる
 
-GitHub の Actions のページから手動でも実行できる（`workflow_dispatch`）。
+GitHub の Actions のページから手動でも実行できる（`workflow_dispatch`）。Google Cloud へは Workload Identity 連携で認証するので、鍵は置かない。認証できるのは、このリポジトリの master で動くワークフローだけ。
 
 | 項目 | 値 |
 | --- | --- |
-| ユーザー | `shunsuke`（SSH の接続も API の実行もこのユーザー） |
-| 置き場所 | `~/services/meshi-diary/`（`server` と `.env`） |
-| 起動 | systemd のサービス `meshi-diary-api`（[deploy/meshi-diary-api.service](deploy/meshi-diary-api.service)）。`/etc/systemd/system/` に置き、`shunsuke` で動かす |
+| サービス | `meshi-diary-api` |
+| イメージの置き場所 | Artifact Registry の `meshi-diary`（新しい 5 つだけ残す） |
+| 実行するサービスアカウント | `meshi-diary-api@<プロジェクト ID>.iam.gserviceaccount.com`（Secret を読むだけ） |
+| デプロイするサービスアカウント | `meshi-diary-deploy@<プロジェクト ID>.iam.gserviceaccount.com`（GitHub Actions が使う） |
+| インスタンス | 0〜2。メモリ 512 MiB・CPU 1。使わないときは 0 になり、次のリクエストで起きるのに数秒かかる |
 
-`.env` は CI から送らない。サーバーに手で置く。マイグレーションも CI では行わないので、手元で `make migrate-up` を実行する。
+マイグレーションは CI では行わないので、手元で `make migrate-up` を実行する。
 
 ### 前からある写真のサムネイルを作る（1回だけ）
 
@@ -95,67 +101,109 @@ make backfill-thumbnails ARGS=-dry-run   # 0 になっていればよい
 - API を止めずに実行してよい。途中で止めても（Ctrl-C）、失敗した写真があっても、もう一度実行すれば残りを作る
 - 失敗した写真は、ログの `photo failed` に `photo_id` と理由が出る。`thumbnail_key` は NULL のままなので、元の写真で表示される
 
-### サーバーの初期設定（1回だけ）
+### Google Cloud の初期設定（1回だけ）
 
-サーバーに `shunsuke` でログインして行う。
-
-```sh
-# 1. 置き場所を作り、.env を置く（中身は .env.example を参照）
-mkdir -p ~/services/meshi-diary
-chmod 600 ~/services/meshi-diary/.env
-
-# 2. サービスを登録する（meshi-diary-api.service はリポジトリの api/deploy/ からコピーする）
-sudo cp meshi-diary-api.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable meshi-diary-api
-
-# 3. CI がパスワードなしで再起動できるようにする（中身は api/deploy/sudoers-meshi-diary-api を貼る）
-sudo visudo -f /etc/sudoers.d/meshi-diary-api
-sudo -n systemctl restart meshi-diary-api   # パスワードを聞かれなければよい（バイナリがまだ無いので起動は失敗してよい）
-```
-
-CI が sudo で実行できるのは、[deploy/sudoers-meshi-diary-api](deploy/sudoers-meshi-diary-api) に書いた、引数まで決まったコマンドだけ。デプロイ用の鍵が漏れても、ほかのコマンドを root で実行されないようにしている。
-
-最初のバイナリは CI のデプロイで送られ、そのときにサービスが起動する。
-
-API は `https://<サーバーのドメイン>/meshi-diary-api/` で公開する（例: `/meshi-diary-api/health`）。Apache から転送する設定は [deploy/apache-meshi-diary-api.conf](deploy/apache-meshi-diary-api.conf)。<サーバーのドメイン> の HTTPS の VirtualHost に読み込ませる。
+`gcloud` にログインし、リポジトリの直下で bash で行う。api/.env には本番の値を入れておく。
 
 ```sh
-sudo cp apache-meshi-diary-api.conf /etc/apache2/meshi-diary-api.conf
-sudo apache2ctl -S        # <サーバーのドメイン> の *:443 がどのファイルに書かれているかを見る
-# そのファイルの <VirtualHost *:443> の中に、次の1行を足す
-#   Include /etc/apache2/meshi-diary-api.conf
-sudo a2enmod proxy proxy_http
-sudo apache2ctl configtest
-sudo systemctl reload apache2
-curl -i https://<サーバーのドメイン>/meshi-diary-api/health
+PROJECT_ID=<プロジェクト ID>
+REGION=asia-southeast1
+REPO=ShunsukeNaka/meshi-diary
+RUNTIME_SA="meshi-diary-api@$PROJECT_ID.iam.gserviceaccount.com"
+DEPLOY_SA="meshi-diary-deploy@$PROJECT_ID.iam.gserviceaccount.com"
+gcloud config set project "$PROJECT_ID"
+
+# 1. 使う API を有効にする
+gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
+  secretmanager.googleapis.com iamcredentials.googleapis.com
+
+# 2. イメージの置き場所を作る。新しい 5 つを残し、それより古く 7 日たったものは消す
+gcloud artifacts repositories create meshi-diary --repository-format=docker --location="$REGION"
+cat > /tmp/cleanup-policy.json <<'JSON'
+[
+  {"name": "keep-recent", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 5}},
+  {"name": "delete-old", "action": {"type": "Delete"}, "condition": {"tagState": "any", "olderThan": "7d"}}
+]
+JSON
+gcloud artifacts repositories set-cleanup-policies meshi-diary --location="$REGION" --policy=/tmp/cleanup-policy.json
+
+# 3. API を実行するサービスアカウントを作る
+gcloud iam service-accounts create meshi-diary-api --display-name="meshi-diary API"
+
+# 4. 本番の値の入った api/.env から Secret を作り、API を実行するサービスアカウントだけが読めるようにする
+#    Secret の名前は環境変数の名前を小文字・ハイフンにして meshi-diary- を付けたもの（例: DATABASE_URL → meshi-diary-database-url）
+(
+  set -a; . api/.env; set +a
+  for name in DATABASE_URL R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET \
+    GOOGLE_CLIENT_ID SESSION_SECRET ALLOWED_EMAILS; do
+    secret="meshi-diary-$(printf '%s' "$name" | tr 'A-Z_' 'a-z-')"
+    printf '%s' "${!name}" | gcloud secrets create "$secret" --data-file=-
+    gcloud secrets add-iam-policy-binding "$secret" \
+      --member="serviceAccount:$RUNTIME_SA" --role=roles/secretmanager.secretAccessor
+  done
+)
+
+# 5. サービスを作る。中身は Google のサンプルのイメージで、CI の最初のデプロイで API に置き換わる
+#    API はログインを自分で確かめるので、だれでも呼べるようにする（--allow-unauthenticated）
+gcloud run deploy meshi-diary-api --image=us-docker.pkg.dev/cloudrun/container/hello \
+  --region="$REGION" --service-account="$RUNTIME_SA" --allow-unauthenticated
+
+# 6. デプロイするサービスアカウントを作り、デプロイに要る権限だけを付ける
+gcloud iam service-accounts create meshi-diary-deploy --display-name="meshi-diary deploy (GitHub Actions)"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:$DEPLOY_SA" --role=roles/run.developer
+gcloud artifacts repositories add-iam-policy-binding meshi-diary --location="$REGION" \
+  --member="serviceAccount:$DEPLOY_SA" --role=roles/artifactregistry.writer
+gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
+  --member="serviceAccount:$DEPLOY_SA" --role=roles/iam.serviceAccountUser
+
+# 7. GitHub Actions から鍵なしで認証できるようにする（このリポジトリの master のワークフローだけ）
+gcloud iam workload-identity-pools create github --location=global
+gcloud iam workload-identity-pools providers create-oidc meshi-diary \
+  --location=global --workload-identity-pool=github \
+  --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref \
+  --attribute-condition="assertion.repository == '$REPO' && assertion.ref == 'refs/heads/master'"
+POOL=$(gcloud iam workload-identity-pools describe github --location=global --format='value(name)')
+gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/$POOL/attribute.repository/$REPO"
+
+# 8. GitHub の Secrets に入れる値を出す
+echo "$PROJECT_ID"
+gcloud iam workload-identity-pools providers describe meshi-diary \
+  --location=global --workload-identity-pool=github --format='value(name)'
+echo "$DEPLOY_SA"
 ```
 
-### デプロイ用の SSH 鍵と Secrets
+### GitHub の Secrets
 
-手元で、デプロイ専用の鍵を作る（パスフレーズなし。ほかの用途には使わない）。
-
-```sh
-ssh-keygen -t ed25519 -N '' -C 'meshi-diary deploy' -f ./meshi-diary-deploy
-# 公開鍵をサーバーの ~/.ssh/authorized_keys に足す
-ssh-copy-id -i ./meshi-diary-deploy.pub shunsuke@<サーバー>
-# サーバーのホスト鍵を取る（ポートが 22 以外なら -p <ポート> を付ける）
-ssh-keyscan <サーバー>
-```
-
-GitHub のリポジトリの Settings > Secrets and variables > Actions に登録する。登録したら、手元の秘密鍵（`meshi-diary-deploy`）は消してよい。
+リポジトリの Settings > Secrets and variables > Actions に登録する。公開リポジトリで Actions のログは誰でも見られるので、プロジェクト ID も Secrets に入れて、ログで伏せる。
 
 | 名前 | 内容 |
 | --- | --- |
-| `SSH_HOST` | サーバーのホスト名か IP アドレス |
-| `SSH_PORT` | SSH のポート。22 なら登録しなくてよい |
-| `SSH_PRIVATE_KEY` | `meshi-diary-deploy`（秘密鍵）の中身 |
-| `SSH_KNOWN_HOSTS` | `ssh-keyscan` の出力 |
+| `GCP_PROJECT_ID` | プロジェクト ID |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | 初期設定の 8 で出る `projects/<番号>/locations/global/workloadIdentityPools/github/providers/meshi-diary` |
+| `GCP_DEPLOY_SERVICE_ACCOUNT` | `meshi-diary-deploy@<プロジェクト ID>.iam.gserviceaccount.com` |
+
+登録したら、Actions のページで Deploy API を手で実行する（`workflow_dispatch`）。
+
+### Vercel の設定
+
+Vercel の Settings > Environment Variables の `API_BASE_URL` を Cloud Run の URL にして、デプロイし直す。URL は次で出る。末尾に `/meshi-diary-api` は付けない。
+
+```sh
+gcloud run services describe meshi-diary-api --region=asia-southeast1 --format='value(status.url)'
+```
 
 ### 状態を見る・手で操作する
 
 ```sh
-systemctl status meshi-diary-api
-journalctl -u meshi-diary-api -f             # ログ（見えなければ sudo を付ける）
-sudo systemctl restart meshi-diary-api       # .env を書き換えたあとなど
+gcloud run services logs read meshi-diary-api --region=asia-southeast1   # ログ
+gcloud run revisions list --service=meshi-diary-api --region=asia-southeast1
+
+# Secret の値を変える。:latest はデプロイのときに読まれるので、変えたら Deploy API を手で実行する
+printf '%s' '<新しい値>' | gcloud secrets versions add meshi-diary-session-secret --data-file=-
+
+# 前のリビジョンに戻す
+gcloud run services update-traffic meshi-diary-api --region=asia-southeast1 --to-revisions=<リビジョン>=100
 ```

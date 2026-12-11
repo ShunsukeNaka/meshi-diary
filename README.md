@@ -18,13 +18,13 @@
 | 部分 | 技術 | 置き場所 |
 | --- | --- | --- |
 | フロントエンド | Next.js（Vercel） | [web/](web) |
-| API | Go（自宅のサーバー。Apache の後ろで systemd が動かす） | [api/](api) |
+| API | Go（Cloud Run、asia-southeast1） | [api/](api) |
 | DB | PostgreSQL（Neon、ap-southeast-1） | スキーマは [db/migrations/](db/migrations) |
 | 写真 | Cloudflare R2（署名付き URL で表示する） | |
 | 認証 | Google の ID トークン ＋ セッション Cookie | |
 
 - ブラウザからの API へのリクエストは、Vercel が `/meshi-diary-api/*` を API に中継する。ブラウザからは同じオリジンに見えるので、CORS の設定が要らない
-- API のデプロイは GitHub Actions で行う。フロントエンドは Vercel が master からデプロイする
+- API のデプロイは GitHub Actions で行う（イメージを作って Cloud Run にデプロイする）。フロントエンドは Vercel が master からデプロイする
 
 ## ディレクトリ
 

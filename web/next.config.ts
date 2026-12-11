@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 // API へのリクエストを中継する先（docs/api.md の「ベース URL」）。
 // フロント（Vercel）と API は同じサイトに置けないので、/meshi-diary-api/* を
 // Vercel が API に中継し、ブラウザからは同じオリジンへのリクエストにする。
-// 本番は Apache が Cookie の Path を /meshi-diary-api/ に書き換えるので、中継のパスもそろえる。
+// 本番は API が Cookie の Path を /meshi-diary-api/ にするので（SESSION_COOKIE_PATH）、中継のパスもそろえる。
 function apiBaseUrl(): string | undefined {
   const url = process.env.API_BASE_URL?.replace(/\/+$/, "");
   if (url) {
